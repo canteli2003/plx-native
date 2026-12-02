@@ -40,7 +40,7 @@
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
     IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
-    HudSelectionPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
+    AutomaticForcedSubtitlesPref, HudSelectionPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
     DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitlePosition,
@@ -96,6 +96,8 @@ pub struct ProfilePrefs {
     /// The profile's own estimated playback end-time HUD switch; absent reads the default ON.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub hud_end_time: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub automatic_forced_subtitles: Option<bool>,
     /// The chosen player HUD's package id ([`HudSelectionPref`]); `None` reads the legacy install-wide key.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub hud_selection: Option<String>,
@@ -190,6 +192,7 @@ profile_setting!(
     AudioEnhancementsPref = audio_enhancements,
     TrailerAutoplayPref = trailer_autoplay,
     HudEndTimePref = hud_end_time,
+    AutomaticForcedSubtitlesPref = automatic_forced_subtitles,
 );
 
 const _: () = assert!(matches!(<DetailAutoplayPref as Row>::FALLBACK, Fallback::LegacyInstallKey));

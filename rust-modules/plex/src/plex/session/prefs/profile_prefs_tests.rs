@@ -67,6 +67,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         trailer_autoplay: Some(false),
         detail_autoplay: Some(DetailAutoplay::ThemeMusic),
         hud_end_time: Some(false),
+        automatic_forced_subtitles: Some(true),
         hud_selection: Some("com.example.hud".into()),
     };
     let fields: BTreeSet<String> = serde_json::to_value(&full).unwrap().as_object().unwrap().keys().cloned().collect();

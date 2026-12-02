@@ -179,7 +179,7 @@ fn not_held() -> [(SettingsPage, &'static str); 2] {
 const PICKERS: [PickerKind; 20] = [
     PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor, PickerKind::HdrOverlay,
     PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::DeckPress, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
-    PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::UiResolution, PickerKind::InstantDpadSeeking, PickerKind::UriEngine,
+    PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::AutomaticForcedSubtitles, PickerKind::UiResolution, PickerKind::InstantDpadSeeking, PickerKind::UriEngine,
     PickerKind::DolbyVision, PickerKind::DetailAutoplay, PickerKind::IntroSkip, PickerKind::CreditsSkip,
 ];
 
