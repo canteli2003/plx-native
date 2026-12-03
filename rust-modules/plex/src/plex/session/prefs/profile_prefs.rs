@@ -285,7 +285,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection,
+        trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection,
     } = src;
     macro_rules! keep {
         ($($field:ident),* $(,)?) => {$(
@@ -296,7 +296,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection,
+        trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection,
     );
 }
 
