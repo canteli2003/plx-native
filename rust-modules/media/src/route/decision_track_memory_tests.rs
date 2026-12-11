@@ -1013,6 +1013,7 @@ fn request(sid: ServerId, preview: bool) -> PlaybackRequest {
         live: None,
         version: None,
         show_rk: String::new(),
+        adopted_play_queue: None,
     }
 }
 
