@@ -202,7 +202,6 @@ pub struct PlayerScreen {
     room_asks: plx_appkit::watch_party::AskWatch,
     room_waiting: Option<plx_appkit::watch_party::RoomAsk>,
     room_view: std::sync::Arc<plx_appkit::watch_party::PartyView>,
-    watch_once_accepted: bool,
     /// Which control of the failure read-out's row holds focus — an index into
     /// `player_hud::FailureReadout::actions`, reset to the primary each time a failure takes the
     /// frame. The screen owns it the way `HudNav` owns the transport's highlight.
@@ -248,7 +247,6 @@ impl PlayerScreen {
             room_asks: Default::default(),
             room_waiting: None,
             room_view: Default::default(),
-            watch_once_accepted: false,
             slot: ControlSlot::Discs(player_hud::Controls::NONE),
             busy: plx_appkit::player_hud::Busy::None,
             presentation: Default::default(),
@@ -781,10 +779,6 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Machine<H> for PlayerScreen 
                 self.raise_room(ask, &room, fx);
             }
         }
-        if self.watch_once_accepted && room.here == plx_appkit::watch_party::Here::Away {
-            self.watch_once_accepted = false;
-            fx.push(Fx::App(AppFx::Loop(crate::registry::LoopReq::WatchWithRoom)));
-        }
         self.room_view = room;
         if self.repair_alert.visible() {
             match ev {
@@ -1300,12 +1294,12 @@ impl PlayerScreen {
     }
     fn step_auto_skip<H: AppLike>(&mut self, meta: plx_data::metadata::MetadataView<'_>, tick: plx_machine::machine::Tick, fx: &mut Effects<'_, H>) {
         let marker = meta.active_marker(plx_data::metadata::Playhead { playing: true,
-            pos_ns: self.model.playpos_ns, dur_ns: self.model.duration_ns });
+            pos_ns: self.model.reported_pos_ns(), dur_ns: self.model.duration_ns });
         if self.declined_pair.is_some_and(|id| id.scope != self.model.marker_prefs.scope
             || id.playback != self.model.playback_id || self.model.seeking || self.scrub.ns >= 0
             || marker.is_some_and(|m| m.kind != id.marker.kind || m.start_ms != id.marker.start_ms)
             || (marker.is_none() && self.model.advancing && !self.model.loading
-                && !(id.marker.start_ms..id.marker.end_ms).contains(&(self.model.playpos_ns / 1_000_000)))) {
+                && self.model.reported_pos_ns().is_some_and(|ns| !(id.marker.start_ms..id.marker.end_ms).contains(&(ns / 1_000_000))))) {
             self.declined_pair = None;
             self.up_next.reset();
         }
@@ -1416,7 +1410,6 @@ impl PlayerScreen {
                 match reply {
                     room_ask::Reply::Exit => Self::ask(fx, PlayerReq::Exit),
                     room_ask::Reply::Room(request) => fx.push(Fx::App(AppFx::WatchParty(request))),
-                    room_ask::Reply::WatchOnceAccepted => self.watch_once_accepted = true,
                     room_ask::Reply::Panel => Self::ask(fx, PlayerReq::OpenOverlay(overlay::OverlayKind::WatchParty)),
                 }
             }
@@ -6670,7 +6663,7 @@ mod repair_confirmation_tests {
     }
 
     #[test]
-    fn a_mismatch_in_the_player_accepts_then_watches_once_the_copy_is_chosen() {
+    fn a_mismatch_in_the_player_accepts_and_leaves_the_opening_to_the_room() {
         let _g = plx_base::testlock::serial();
         use plx_appkit::watch_party::{Here, WatchPartyReq};
         let ps = plx_media::route::PlaybackSession::IDLE;
@@ -6683,12 +6676,9 @@ mod repair_confirmation_tests {
         assert_eq!(page.room_ask, Some(plx_appkit::watch_party::RoomAsk::Mismatch { delta_ms: -134_000 }));
         let answered = deliver_app(&mut page, &ps, Some(REPAIR_CONFIRM), ScreenEvent::PressCommit(PressId(1)));
         assert!(matches!(answered.as_slice(), [AppFx::WatchParty(WatchPartyReq::AcceptMismatch)]), "{}", answered.len());
-        let waiting = deliver_app(&mut page, &ps, None, tick(48));
-        assert!(!waiting.iter().any(|fx| matches!(fx, AppFx::Loop(crate::registry::LoopReq::WatchWithRoom))), "not before the copy is chosen");
+        assert!(deliver_app(&mut page, &ps, None, tick(48)).iter().all(|fx| !matches!(fx, AppFx::Loop(_))));
         super::overlay_tests::publish_party_fixture(plx_appkit::watch_party::PartyView { here: Here::Away, attached: false, ..room(false) });
-        let chosen = deliver_app(&mut page, &ps, None, tick(64));
-        assert_eq!(chosen.iter().filter(|fx| matches!(fx, AppFx::Loop(crate::registry::LoopReq::WatchWithRoom))).count(), 1);
-        assert!(deliver_app(&mut page, &ps, None, tick(80)).iter().all(|fx| !matches!(fx, AppFx::Loop(_))), "once");
+        assert!(deliver_app(&mut page, &ps, None, tick(64)).iter().all(|fx| !matches!(fx, AppFx::Loop(_))), "the room's choice opens the copy");
     }
 
     #[test]
@@ -6951,6 +6941,16 @@ mod automatic_marker_tests {
         page.step_auto_skip::<TestHost>(meta.view(), Tick { ms: 1_000, dt_us },
             &mut Effects::new(&mut out, MachineId::Instance(InstanceId(3)), &mut present));
         out.into_iter().filter_map(|e| if let Fx::App(AppFx::Player(req)) = e.fx { Some(req) } else { None }).collect()
+    }
+    #[test]
+    fn an_unreported_position_arms_no_automatic_skip() {
+        let _guard = plx_base::testlock::serial();
+        let (mut page, meta, id) = page();
+        assert!(step(&mut page, &meta, 1_000).is_empty());
+        assert_eq!(page.auto_skip.id(), Some(id), "the reported position inside the intro arms it");
+        page.model.position_unreported = true;
+        assert!(step(&mut page, &meta, 1_000).is_empty());
+        assert_eq!(page.auto_skip.id(), None, "a position never reported arms nothing");
     }
     fn pair() -> (PlayerScreen, plx_data::stores::metadata::MetadataStore, OfferId) {
         let (mut page, mut meta, mut id) = page();

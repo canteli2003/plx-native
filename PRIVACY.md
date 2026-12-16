@@ -114,7 +114,7 @@ details needed to reproduce and symbolicate the failure.
 A native crash report may also contain the last 16 window diagnostic steps: entering or leaving
 background, releasing the borrowed window surface, querying the native window, noticing that the system
 has replaced the window's surface (a fixed label, never the surface's address), finishing the background
-or return step, and beginning or completing the first frame after return. While the app is being sent to
+or return step, beginning or completing the first frame after return, and the app starting to close. While the app is being sent to
 the background or brought back it also records the video player's teardown and video-window steps:
 unloading, destroying or retaining the player's native object, releasing the video plane, and creating
 and destroying the video window. The create step is recorded once the create call has returned, whether
@@ -153,7 +153,7 @@ the Crash report ID below. It carries none of the library details above.
 
 A main-thread freeze (the app not responding for five seconds or more while it is open on screen) is reported like a crash, under the same choice: code addresses and register values, one of three duration ranges (5 to 10 s, 10 to 30 s, 30 s or more) or "unrecovered", the step of the app's own frame loop the app was in when it stopped responding (`freeze.leg`: one fixed word from a list of eleven naming a phase of the loop, never anything about what was on screen or playing: `event-ingest`, `results`, `dev-scenarios`, `playback-pump`, `land-results`, `navcommit`, `dispatcher-frame`, `update`, `prepare-window`, `present-and-swap` or `frame-report`), and the details above, without stopping the app.
 
-When another part of the television's software ends Płyń by calling `exit()` (for example the system closing it), the app records the call and reports it like a crash, under the same choice: the exit status (a number), which thread made the call (its number, whether it was the main thread, and its own name, a technical label set by Płyń or a library), the library the call came from (its file name, never the folder, with its build identifier, load address and size, as for a crash report above) and the code address of the call, the time of the call to the second, and the details above.
+When another part of the television's software ends Płyń by calling `exit()` during normal operation, or while Płyń is still closing past its teardown deadline, the app records the call and reports it like a crash, under the same choice: the exit status (a number), which thread made the call (its number, whether it was the main thread, and its own name, a technical label set by Płyń or a library), the library the call came from (its file name, never the folder, with its build identifier, load address and size, as for a crash report above) and the code address of the call, the time of the call to the second, and the details above. An `exit()` made by the system's close while Płyń is already shutting down is logged locally and not reported unless the app is still running after the teardown deadline.
 
 A report built from the crash log (a fault, a Rust panic, a freeze or an `exit()` call, as above) is
 sent the next time the app starts, which after an update is a newer build than the one that left
@@ -362,7 +362,7 @@ Every product analytics event also carries this bounded compatibility and connec
 | `server_connection` | `local` / `remote` / `relay` / `unknown` — omitted entirely on an event with no one server, such as `app.launch`, `route.entered`, `route.left` or a `signin.*` event |
 | `ip_version` | `v4` / `v6` / `unknown` — omitted entirely on an event with no one server, same as `server_connection` |
 | `rtkmem` | `ok` / `missing` / `n/a` — the k5lp/k3lp `/dev/rtkmem` jail pre-flight |
-| `install` | `devmode` / `homebrew` / `unknown` — never the install path |
+| `install` | `devmode` / `homebrew` / `store` / `unknown` — never the install path |
 
 | event | fields |
 |---|---|
@@ -402,6 +402,34 @@ below and quote the identifier Settings shows for that category — the Crash re
 and error reports, the Analytics ID for product analytics. Each identifier is the only handle its
 reports carry, so a request without it cannot be matched to anything. A one-off sign-in problem
 report is sent only when you press Send report; quote the Report ID it showed to ask about it.
+
+## Official Store builds
+
+The free Developer Mode and Homebrew Channel builds (`com.beb.plxnative`) contain no trial, paywall,
+or billing code. Official LG Content Store builds (`tv.plyn.webos`) add a media-server-agnostic
+14-day trial and license check with the following data practices:
+
+- **Hashed television identifier (`LGUDID`).** Płyń never reads `LGUDID` at launch or while
+  browsing. Only after you explicitly accept the first-play trial notice does the television
+  compute a one-way `tv_tag = SHA-256("plyn-tv-v1:" || LGUDID)` locally; the raw `LGUDID` never
+  leaves the television. The licensing backend (`pay.plyn.tv`) computes and stores an HMAC-SHA256
+  (`tv_hash`) strictly for 14-day trial deduplication and authenticated same-TV slot deduplication
+  when restoring an existing license. Media-server user identifiers, Plex accounts, and viewing
+  history are never linked to `tv_tag`, `tv_hash`, or licenses. If you decline the trial notice,
+  `LGUDID` is never read and you may still browse freely or unlock via `pay.plyn.tv` / `plyn.tv/go`
+  using only the random device public key.
+- **Local device-key and lease storage.** Official Store builds generate a per-television Ed25519
+  keypair (`device_pubkey` / `device_secret`) and store it alongside the signed `EntitlementLease`
+  and trial/consent state in DB8 (`tv.plyn.webos.storage:1`, `_id: "plyn.ent"`, sealed via
+  `keymanager3` under `"plyn.store.v1"`), backed by device-scoped `0600` files (`entitlement.json`
+  and `device-key.json`). Signing out of a media server does not clear your TV license.
+- **Billing, restore, and deactivation.** Purchases on `plyn.tv/go` are processed via `pay.plyn.tv`
+  and Stripe Checkout (or an equivalent LG-approved gateway); license keys (`PLYN-XXXX-XXXX`),
+  receipts, and 6-digit restore OTP emails are delivered via Resend. Using **Deactivate this TV**
+  in Settings → Subscription, or **Delete all local data** in Settings → Privacy & data,
+  synchronously signs `POST /v1/device/deactivate` to release the TV slot on `pay.plyn.tv` and
+  immediately wipes `"plyn.ent"`, `"plyn.store.v1"`, `entitlement.json`, and `device-key.json`
+  from this television.
 
 ## Contact and non-affiliation
 

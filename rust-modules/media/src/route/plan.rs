@@ -1,6 +1,6 @@
 //! The PURE half of the route split (spec §9, §15.2): functions of their arguments alone, plus
 //! the plain data types they need. Nothing here reads a `static mut`, touches [`super::decision`]'s
-//! `SESSION`/`PLAYER_CONTROL`/`PLAY_SLOT`/`ENCODER_CLEANUP`/`SCROBBLE_JOIN`/`TIMELINE_STOP_FENCE`/
+//! `SESSION`/`PLAYER_CONTROL`/`PLAY_MAILBOX`/`ENCODER_CLEANUP`/`SCROBBLE_JOIN`/`TIMELINE_STOP_FENCE`/
 //! `QUALITY`, or calls `task::spawn*` — that is what makes [`build_stream`] safe to run on the
 //! resolve worker. (One bounded wait is the exception that is not named here: a handoff's queue
 //! re-read, [`build_stream`]'s `queue.refreshed` on its `beside` leg, waits up to 1.5 s through
@@ -29,7 +29,7 @@ use std::sync::atomic::Ordering;
 
 use super::decision::{
     measure_remote_original, measure_remote_remux, put_selection, resolve_playqueue,
-    server_decision, forced_server_decision, ActiveEncoderState, AutomaticRouteIntent, MdeVerdict, PlayerControl, QueueInfo,
+    server_decision, forced_server_decision, ActiveEncoderState, AutomaticRouteIntent, MdeOutcome, MdeVerdict, PlayerControl, QueueInfo,
     ENCODER_GENERATION,
 };
 
@@ -481,7 +481,7 @@ pub(super) fn transcode_spec_carrying_burn<'a>(
 }
 
 
-pub use plx_plex::plex::session::{PlaybackQuality as Quality, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, SkipInterval, SubtitleSize, SubtitlePosition, SubtitleTone};
+pub use plx_plex::plex::session::{PlaybackQuality as Quality, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, SkipInterval, SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitleSize, SubtitlePosition, SubtitleTone};
 
 
 /// The ladder IN ORDER, best first. The ONE place row order lives, so the picker's index mapping
@@ -904,8 +904,9 @@ pub(super) enum Fallback {
     Retry,
 }
 
-/// **Pure: did the server honour the enhanced ask?** `Retry` when it refused outright
-/// ([`refusal`]), or when the audio came back `copy` despite the params — an old or
+/// **Pure: did the server honour the enhanced ask?** `Retry` when the server answered `2000`
+/// ([`DECISION_UNPLAYABLE`]; other refusals such as `2007` [`DECISION_STREAM_LIMIT`] stay `Keep`),
+/// or when the audio came back `copy` despite the params — an old or
 /// non-conforming PMS that dropped them silently, which would otherwise play the non-enhanced
 /// audio one container down while claiming the enhancement. An unreachable decision (`None`) is
 /// `Keep`: the same "no answer is not a refusal" rule every other transcode start follows, and
@@ -920,7 +921,10 @@ pub(super) fn enhancement_fallback(
     let Some(mc) = mc else {
         return Fallback::Keep;
     };
-    if refusal(mc).is_some() || decision_audio(mc) == Some("copy") {
+    // Only an explicit 2000 (unplayable with enhancement) or ignored audio ("copy") falls back:
+    // other refusals such as 2007 stream-limit must not trigger EnhancementRefused or bypass via
+    // fill_direct_plan.
+    if mc.general_decision_code == Some(DECISION_UNPLAYABLE) || decision_audio(mc) == Some("copy") {
         Fallback::Retry
     } else {
         Fallback::Keep
@@ -1032,10 +1036,66 @@ fn decision_burns_subtitle(mc: &plx_plex::plex::MediaContainer, selected_sid: i6
             stream.stream_type == 3 && stream.id == selected_sid && stream.decision == "burn"))
 }
 
+fn decision_burns_any_subtitle(mc: &plx_plex::plex::MediaContainer) -> bool {
+    mc.metadata.first().and_then(|m| m.decided_media())
+        .and_then(|md| md.part.first()).is_some_and(|part| part.stream.iter().any(|stream|
+            stream.stream_type == 3 && stream.decision == "burn"))
+}
+
+fn original_subtitle_choice(
+    source_sub_sid: i64,
+    playing: Option<&plx_data::metadata::PlayingItem>,
+) -> plx_playback_contract::TrackChoice {
+    if source_sub_sid > 0 {
+        plx_playback_contract::TrackChoice::Selected(source_sub_sid as u64)
+    } else if playing.is_some_and(|item| item.subs.iter().any(|sub| !sub.external)) {
+        plx_playback_contract::TrackChoice::Off
+    } else {
+        plx_playback_contract::TrackChoice::Unspecified
+    }
+}
+
+fn original_audio_channels(
+    source_audio: Option<&(i32, String, i64)>,
+    tracks: &[plx_data::metadata::Stream],
+) -> i64 {
+    source_audio
+        .and_then(|(position, _, _)| usize::try_from(*position).ok().and_then(|i| tracks.get(i)))
+        .map_or(0, |track| track.channels)
+}
+
 #[cfg(test)]
 mod pms_output_evidence_tests {
     use super::*;
     use super::super::uri_preflight::PmsAudioOutput;
+
+    #[test]
+    fn original_subtitle_choice_treats_sidecar_only_as_unspecified_and_embedded_as_off() {
+        use plx_playback_contract::TrackChoice;
+        let sidecar = plx_data::metadata::Stream { id: 10, external: true, ..Default::default() };
+        let embedded = plx_data::metadata::Stream { id: 11, external: false, ..Default::default() };
+
+        assert_eq!(original_subtitle_choice(0, None), TrackChoice::Unspecified);
+        let no_subs = plx_data::metadata::PlayingItem::with_subs(Vec::new());
+        assert_eq!(original_subtitle_choice(0, Some(&no_subs)), TrackChoice::Unspecified);
+        let sidecar_only = plx_data::metadata::PlayingItem::with_subs(vec![sidecar.clone()]);
+        assert_eq!(original_subtitle_choice(0, Some(&sidecar_only)), TrackChoice::Unspecified);
+        let with_embedded = plx_data::metadata::PlayingItem::with_subs(vec![sidecar, embedded]);
+        assert_eq!(original_subtitle_choice(0, Some(&with_embedded)), TrackChoice::Off);
+        assert_eq!(original_subtitle_choice(11, Some(&with_embedded)), TrackChoice::Selected(11));
+    }
+
+    #[test]
+    fn original_audio_channels_reads_selected_track_or_defaults_to_zero() {
+        let tracks = [
+            plx_data::metadata::Stream { id: 1, channels: 2, ..Default::default() },
+            plx_data::metadata::Stream { id: 2, channels: 6, ..Default::default() },
+        ];
+        assert_eq!(original_audio_channels(Some(&(1, "eac3".into(), 2)), &tracks), 6);
+        assert_eq!(original_audio_channels(Some(&(0, "aac".into(), 1)), &tracks), 2);
+        assert_eq!(original_audio_channels(Some(&(-1, "aac".into(), 0)), &tracks), 0);
+        assert_eq!(original_audio_channels(None, &tracks), 0);
+    }
 
     #[test]
     fn accepted_output_distinguishes_burn_silence_and_missing_audio() {
@@ -1051,6 +1111,7 @@ mod pms_output_evidence_tests {
             "missing output audio does not prove silence when the source had audio");
         assert!(decision_burns_subtitle(output, 77));
         assert!(!decision_burns_subtitle(output, 78));
+        assert!(decision_burns_any_subtitle(output));
 
         let dv: plx_plex::plex::Envelope = serde_json::from_slice(br#"{
             "MediaContainer":{"Metadata":[{"Media":[{"Part":[{"decision":"transcode",
@@ -1163,10 +1224,19 @@ pub(super) fn copied_video_dv(
     }
 }
 
-/// `generalDecisionCode` 2000 — "Neither direct play nor conversion is available." The server has
-/// adjudicated the whole request and can serve NEITHER lane; there is nothing left for the client
-/// to try, which is what makes it a stop rather than another fallback.
+/// `generalDecisionCode` 2000 — "Neither direct play nor conversion is available." Normally a stop
+/// rather than another fallback (`refusal` treats it as terminal), except in Force Direct Play
+/// when `directPlayDecisionCode == 1000` and `transcodeDecisionCode == 4005` (`mde_verdict` admits
+/// direct play because conversion failed only for lack of a transcode target).
 pub(super) const DECISION_UNPLAYABLE: i64 = 2000;
+/// `generalDecisionCode` 2007 — simultaneous stream limit reached for the user/account.
+/// Treated as an unconditional server refusal (never falls back into conversion/enhancement retry).
+pub(super) const DECISION_STREAM_LIMIT: i64 = 2007;
+/// `directPlayDecisionCode` 1000 — "Direct play OK."
+pub(super) const DECISION_DIRECT_PLAY_OK: i64 = 1000;
+/// `transcodeDecisionCode` 4005 — no conversion profile/encoders found in the client profile
+/// (expected when `forced_direct_profile_for` deliberately omits `add-transcode-target`).
+pub(super) const DECISION_NO_CONVERSION_PROFILE: i64 = 4005;
 
 
 /// The two verdict NUMBERS of a `/decision` body — `generalDecisionCode` and `transcodeDecisionCode`
@@ -1289,7 +1359,18 @@ impl PlayVerdict {
 /// `transcodeDecisionText` names the actual cause. The general one is the fallback for a server
 /// that sends only it.
 pub(super) fn refusal(mc: &plx_plex::plex::MediaContainer) -> Option<String> {
-    if mc.general_decision_code != Some(DECISION_UNPLAYABLE) {
+    let decided_part = mc
+        .metadata
+        .first()
+        .and_then(|m| m.decided_media())
+        .and_then(|md| md.part.first())
+        .is_some();
+    let refused = match mc.general_decision_code {
+        Some(DECISION_UNPLAYABLE | DECISION_STREAM_LIMIT) => true,
+        Some(code) if !(1000..2000).contains(&code) => !decided_part,
+        Some(_) | None => false,
+    };
+    if !refused {
         return None;
     }
     let text = if !mc.transcode_decision_text.is_empty() {
@@ -2170,15 +2251,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let source_sub_sid = source_sub_stream.filter(|sub| !sub.external).map_or(0, |sub| sub.id);
             let requires_client_subtitle = source_sub_stream.is_some_and(|sub| sub.external);
             // A selected source stream requires its exact native index. Off is an explicit
-            // viewer decision when the file contains subtitles; Unspecified is safe only when
-            // there is no source subtitle for the native decoder to auto-select.
-            let subtitle_choice = if source_sub_sid > 0 {
-                plx_playback_contract::TrackChoice::Selected(source_sub_sid as u64)
-            } else if plan.playing.as_ref().is_some_and(|item| !item.subs.is_empty()) {
-                plx_playback_contract::TrackChoice::Off
-            } else {
-                plx_playback_contract::TrackChoice::Unspecified
-            };
+            // viewer decision when the file contains embedded subtitles; Unspecified is safe when
+            // there is no embedded subtitle for the native decoder to auto-select (sidecar-only
+            // parts have numSubtitleTracks == 0 in `com.webos.media`).
+            let subtitle_choice = original_subtitle_choice(source_sub_sid, plan.playing.as_ref());
             let source_selection = SourceSelection { server: env.sid, part_id: plan.part_id,
                 audio_sid: source_audio.as_ref().map_or(0, |(_, _, sid)| *sid),
                 // Common intent keeps an external sidecar's real selected SID. Native URI
@@ -2261,6 +2337,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     audio_language: source_audio.as_ref()
                         .and_then(|(position, _, _)| usize::try_from(*position).ok().and_then(|i| tracks.get(i)))
                         .map_or_else(String::new, |track| track.lang_code.clone()),
+                    audio_channels: original_audio_channels(source_audio.as_ref(), tracks),
                     subtitle_source: source_sub_stream.map(|sub| super::uri_preflight::SourceSubtitle {
                         codec: sub.codec.to_lowercase(), embedded: !sub.external }),
                     subtitle_streams: uri_subtitle_streams(plan.playing.as_ref()),
@@ -2710,8 +2787,29 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // names the same; a re-encode walks the `audio_intents` ranking (the remembered pick, then
                 // the PMS selection, then show/account language, then the direct-play pick), so 720p does
                 // not copy a foreign AC3.
-                if forced { forced_server_decision(client, &env.caps, rk, media_index, &session, carry_audio_id, subtitle_id) }
-                else { server_decision(client, &env.caps, rk, media_index, &session, carry_audio_id, subtitle_id) }
+                let outcome = if forced {
+                    forced_server_decision(client, &env.caps, rk, media_index, &session, carry_audio_id, subtitle_id)
+                } else {
+                    server_decision(client, &env.caps, rk, media_index, &session, carry_audio_id, subtitle_id)
+                };
+                match outcome {
+                    MdeOutcome::Verdict(v) => Some(v),
+                    MdeOutcome::Refused { codes, .. }
+                        if forced && codes.general == Some(DECISION_UNPLAYABLE) =>
+                    {
+                        // `forced_server_decision` strips transcode targets, so PMS answers 2000
+                        // whenever direct play is declined; let `ForcedFailure::Unauthorized` own
+                        // that verdict and recovery action, while 2007 / other non-2000 server
+                        // refusals short-circuit below.
+                        None
+                    }
+                    MdeOutcome::Refused { reason, codes } => {
+                        plan.verdict = Some(PlayVerdict::Server(reason, codes));
+                        log_memory(false);
+                        return plan;
+                    }
+                    MdeOutcome::Unusable => None,
+                }
             };
             // A direct play needs a track to play: with none the server converts the intended one, which
             // is not Original whatever MDE said about the (omitted) audio. With no track list yet, the
@@ -3449,9 +3547,12 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     let registered_output = mc.metadata.first().and_then(|m| m.decided_media())
                         .and_then(|md| md.part.first())
                         .is_some_and(|part| part.decision == "transcode");
-                    let burn_confirmed = !burn_rides_wire
-                        || (lanes.video == Lane::Transcode
-                            && decision_burns_subtitle(mc, burn_sub_sid));
+                    let burn_confirmed = if burn_rides_wire {
+                        lanes.video == Lane::Transcode
+                            && decision_burns_subtitle(mc, burn_sub_sid)
+                    } else {
+                        !decision_burns_any_subtitle(mc)
+                    };
                     let audio_registered = match accepted_pms_output.as_ref().map(|(_, audio, _)| audio) {
                         Some(PmsAudioOutput::Silent) => true,
                         Some(PmsAudioOutput::Codec(_)) => lanes.audio != Lane::Unstated,
@@ -3698,7 +3799,12 @@ fn live_plan(
     let decision = client.transcode_decision(off, &spec);
     let refused = decision.as_ref().map_or(Some(None), |d| refusal(d).map(Some));
     if let Some(reason) = refused {
-        if unknown && mode != DirectPlayMode::Disabled {
+        if unknown
+            && mode != DirectPlayMode::Disabled
+            && !decision
+                .as_ref()
+                .is_some_and(|d| d.general_decision_code == Some(DECISION_STREAM_LIMIT))
+        {
             // PMS 1.43.3 refused both decisions on the owner's TV (2026-10-21) while the
             // session's own playlist played: every measured live session is H.264/AAC, so that
             // stays the fallback once a conversion cannot be had.
@@ -5190,20 +5296,6 @@ pub(super) fn abandoned_plan_resources(plan: &Plan) -> Option<AbandonedPlanResou
             identities,
             live,
         })
-    }
-}
-
-
-pub(super) fn take_resume_for(pending: &mut Option<(u32, i64)>, gen: u32) -> i64 {
-    match pending.take() {
-        Some((owner, ns)) if owner == gen => ns,
-        Some(other) => {
-            // A later request already owns this value. Put it back; this landing cannot steal
-            // another generation's position.
-            *pending = Some(other);
-            0
-        }
-        None => 0,
     }
 }
 
