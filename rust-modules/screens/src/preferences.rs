@@ -493,7 +493,7 @@ impl PreferencesPage {
     }
     /// The sentence the focused row states beside the table ([`row_sentence`]).
     fn sentence(&self) -> Cow<'_, str> {
-        row_sentence(self.state.kind, self.form.selected_id(), &self.copy, !self.state.io.status.is_empty(), self.state.direct_play, &self.whose.1)
+        row_sentence(self.state.kind, self.form.selected_id(), &self.copy, !self.state.io.status.is_empty(), self.state.direct_play, &self.whose.1, self.automatic_forced_subtitles)
     }
     fn focus(&self, fx: &mut Effects<'_, InnerHost>) {
         let key = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
@@ -556,18 +556,19 @@ impl PreferencesPage {
 
 /// **The groups of a field-list page** (Settings v2), in the order the page draws them: each is its
 /// header and the fields it can show. Video & playback is Video, Player and Up next; Audio &
-/// subtitles is Audio, Subtitles (with the local automatic mode), and Look.
-fn groups_of(kind: Kind) -> [(&'static str, &'static [PickerKind]); 3] {
+/// subtitles separates the Plex account groups from This profile and Look.
+fn groups_of(kind: Kind) -> Vec<(&'static str, &'static [PickerKind])> {
     use plx_os::i18n::msg;
     match kind {
-        Kind::Playback => [
+        Kind::Playback => vec![
             (msg::settings_playback_group_video(), &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine]),
             (msg::settings_playback_group_player(), &[PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::HdrOverlay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::RemoteControl]),
             (msg::settings_playback_group_up_next(), &[PickerKind::NextEpisode, PickerKind::DeckPress]),
         ],
-        Kind::AudioSubtitles => [
+        Kind::AudioSubtitles => vec![
             (msg::settings_audio_group_audio(), &[PickerKind::AudioLanguage]),
-            (msg::settings_audio_group_subtitles(), &[PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::AutomaticForcedSubtitles]),
+            (msg::settings_audio_group_subtitles(), &[PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]),
+            (msg::settings_audio_group_profile(), &[PickerKind::AutomaticForcedSubtitles]),
             (msg::settings_audio_group_look(), &[PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor]),
         ],
     }
@@ -600,12 +601,16 @@ fn fields_of(inputs: &FieldListInputs<'_>) -> Vec<PickerKind> {
 ///   (Playback's page sentence says so itself);
 /// * a Playback row, and the Look group, state their own explanation (the one their picker opens
 ///   on); Default quality, overridden by Force Direct Play, says so first;
-/// * the account rows (Audio, Subtitles), the Retry button and the Player HUD row have none of their
-///   own: the page's sentence.
-fn row_sentence<'a>(kind: Kind, id: Option<&RowId>, page: &'a str, status: bool, direct_play: DirectPlayMode, whose: &Whose) -> Cow<'a, str> {
+/// * Plex subtitle rows explain the local override when active; other account rows, Retry and
+///   Player HUD use the page's sentence.
+fn row_sentence<'a>(kind: Kind, id: Option<&RowId>, page: &'a str, status: bool, direct_play: DirectPlayMode, whose: &Whose, automatic_forced_subtitles: bool) -> Cow<'a, str> {
     use plx_os::i18n::msg;
     let Some(RowId::Field(field)) = id else { return Cow::Borrowed(page) };
-    if field.is_account() || status { return Cow::Borrowed(page); }
+    if status { return Cow::Borrowed(page); }
+    if overrides_plex_subtitles(*field, automatic_forced_subtitles) {
+        return Cow::Borrowed(msg::settings_audio_automatic_forced_copy());
+    }
+    if field.is_account() { return Cow::Borrowed(page); }
     if *whose == Whose::Nobody {
         return Cow::Borrowed(if kind == Kind::Playback { page } else { msg::settings_playback_unseated() });
     }
@@ -613,6 +618,10 @@ fn row_sentence<'a>(kind: Kind, id: Option<&RowId>, page: &'a str, status: bool,
         return Cow::Owned(format!("{} {}", msg::settings_playback_overridden(), field.copy()));
     }
     Cow::Borrowed(field.copy())
+}
+
+fn overrides_plex_subtitles(field: PickerKind, enabled: bool) -> bool {
+    enabled && matches!(field, PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles)
 }
 
 fn preference_look(inputs: &crate::registry::ScreenInputs) -> (SubtitleSize, SubtitlePosition, SubtitleTone, HdrOverlayBrightness) {
@@ -707,6 +716,8 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
 /// label.
 fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>, local: &crate::registry::ScreenInputs) -> String {
     match field {
+        field if overrides_plex_subtitles(field, local.preference::<AutomaticForcedSubtitlesPref>()) =>
+            plx_os::i18n::msg::settings_playback_overridden_value().into(),
         PickerKind::DirectPlay => direct_play_readout(direct_play).into(),
         // Force Direct Play plays the original file whatever this says (the row's sentence tells it).
         PickerKind::Quality if direct_play == DirectPlayMode::Forced => plx_os::i18n::msg::settings_playback_overridden_value().into(),
@@ -749,7 +760,7 @@ fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage>
     let mut form = Form::new();
     for (index, (header, fields)) in groups_of(inputs.kind).into_iter().enumerate() {
         // The Audio & subtitles Retry button belongs to the account groups (the first two), so it
-        // stands after them, ahead of Look.
+        // stands after them, ahead of the local groups.
         if inputs.kind == Kind::AudioSubtitles && index == 2 {
             form = form.section(FormSection::new("").visible(!inputs.busy && inputs.show_retry).item(
                 RowId::Retry, RowKind::Button, Action::Retry,

@@ -291,6 +291,59 @@ fn automatic_forced_subtitles_name_only_the_forced_track_on_a_fixed_encode() {
     assert_eq!(query_param(decision(&requests), "subtitles"), Some("burn"), "{requests:?}");
 }
 
+#[test]
+#[cfg(feature = "devtriggers")]
+fn automatic_forced_subtitles_preserve_the_download_during_a_remote_remux_probe() {
+    let mut case = Case::episode(vec![
+        plx_data::metadata::Stream { selected: true, ..sidecar_stream(55009, "eng") },
+    ], Vec::new());
+    case.automatic_forced_subtitles = true;
+    case.link = Some(plx_plex::plex::probe::Location::Remote);
+    case.quality = Some(Quality::Auto);
+    case.mode = DirectPlayMode::Disabled;
+    case.mde = MDE_TRANSCODE_COPY;
+    case.extra = 5;
+    let (plan, requests) = resolve(case);
+    let writes: Vec<_> = requests.iter().filter(|r| r.starts_with("PUT ")).collect();
+    assert!(writes.len() >= 2, "the probe and playback both set audio: {requests:?}");
+    assert!(writes.iter().all(|r| query_param(r, "subtitleStreamID").is_none()), "{requests:?}");
+    let probe = requests.iter().find(|r| r.contains("/start.mkv?")).expect("remux probe");
+    assert_eq!(query_param(probe, "subtitles"), Some("none"));
+    assert_eq!((plan.sub_sid, plan.sub_mode), (0, SubMode::ForcedOnly));
+}
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn automatic_forced_subtitles_burn_a_match_without_replacing_the_download() {
+    const MATCH: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":1,"decision":"transcode"},{"streamType":3,"id":55003,"decision":"burn"}]}]}]}]}}"#;
+    const DOWNLOAD: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":1,"decision":"transcode"},{"streamType":3,"id":55009,"decision":"burn"}]}]}]}]}}"#;
+    for (reply, confirmed) in [(MATCH, true), (DOWNLOAD, false), (MDE_TRANSCODE_COPY, false)] {
+        let mut case = Case::episode(vec![
+            plx_data::metadata::Stream { selected: true, ..sidecar_stream(55009, "eng") },
+            srt(55003, 4, "eng", true, false),
+        ], Vec::new());
+        case.automatic_forced_subtitles = true;
+        case.quality = Some(Quality::P720);
+        case.mde = reply;
+        case.extra = if confirmed { 1 } else { 2 };
+        let (plan, requests) = resolve(case);
+        let writes: Vec<_> = requests.iter().filter(|r| r.starts_with("PUT ")).collect();
+        assert_eq!(writes.len(), 1, "{requests:?}");
+        assert_eq!(query_param(writes[0], "subtitleStreamID"), None, "{requests:?}");
+        let decisions: Vec<_> = requests.iter().filter(|r| r.contains("/decision?")).collect();
+        assert_eq!(query_param(decisions[0], "subtitles"), Some("burn"));
+        assert_eq!(query_param(decisions[0], "subtitleStreamID"), Some("55003"));
+        assert_eq!(decisions.len(), if confirmed { 1 } else { 2 });
+        if !confirmed {
+            assert_eq!(query_param(decisions[1], "subtitles"), Some("none"));
+        }
+        let expected = if confirmed { (55003, "55003", "burn") } else { (0, "0", "none") };
+        assert_eq!((plan.sub_sid, plan.sub_mode), (expected.0, SubMode::ForcedOnly));
+        assert_eq!(query_param(&plan.url, "subtitleStreamID"), Some(expected.1));
+        assert_eq!(query_param(&plan.url, "subtitles"), Some(expected.2));
+    }
+}
+
 // ---- the subtitle rungs, through the plan ------------------------------------------------------
 
 /// Q1: a remembered track outranks the track PMS has selected, and the MDE handshake names it (so

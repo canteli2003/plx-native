@@ -381,6 +381,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     r::restore_dolby_vision_mode(*ses::DolbyVisionMode::LADDER.last().unwrap());
     let captured = ses::ProfilePrefs {
         playback_quality: Some(quality), direct_play_mode: Some(r::DirectPlayMode::Disabled),
+        automatic_forced_subtitles: Some(true),
         subtitle_size: ses::SubtitleSize::LADDER.last().copied(), subtitle_position: ses::SubtitlePosition::LADDER.last().copied(),
         subtitle_tone: ses::SubtitleTone::LADDER.last().copied(), hdr_overlay_brightness: ses::HdrOverlayBrightness::LADDER.last().copied(),
         next_episode_mode: ses::NextEpisodeMode::LADDER.last().copied(), deck_press: ses::DeckPress::LADDER.last().copied(),
@@ -444,7 +445,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
                 PickerKind::SubtitleLanguage => language_line("de"),
                 PickerKind::SubtitleMode => 2,
                 PickerKind::ForcedSubtitles => 3,
-                PickerKind::AutomaticForcedSubtitles => 0,
+                PickerKind::AutomaticForcedSubtitles => 1,
                 PickerKind::SubtitleSize => lines(PickerKind::SubtitleSize),
                 PickerKind::SubtitlePosition => lines(PickerKind::SubtitlePosition),
                 PickerKind::SubtitleColor => lines(PickerKind::SubtitleColor),

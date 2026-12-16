@@ -2523,6 +2523,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // FO: which of the three subtitle states this landing is in, and what the audio follow
             // and the first-frame names re-match need of the item (neither can read the metadata store).
             let automatic_forced = sub_decision.is_some_and(|d| d.source == SubPickSource::AutomaticForced);
+            let preserve_external = automatic_forced && plan.playing.as_ref().is_some_and(|item|
+                item.subs.iter().any(|sub| sub.external && sub.selected));
             let consulted_memo = if automatic_forced {
                 Some(&forced_memo)
             } else {
@@ -2945,7 +2947,11 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                                 // when it moves) and is told apart from a burn by the wire's `subtitles=none`.
                                 let drawn = env.sub_sid == 0 && probe_drawn_sub_sid != 0;
                                 let probe_sub = if drawn { probe_drawn_sub_sid } else { env.sub_sid };
-                                sent.note(put_selection(off, env.sid, plan.part_id, probe_audio, probe_sub));
+                                sent.note(if preserve_external {
+                                    super::decision::put_audio_selection(off, env.sid, plan.part_id, probe_audio)
+                                } else {
+                                    put_selection(off, env.sid, plan.part_id, probe_audio, probe_sub)
+                                });
                                 let probe = measure_remote_remux(
                                     off,
                                     client,
@@ -2954,8 +2960,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                                     media_index,
                                     &session,
                                     probe_audio,
-                                    if drawn { 0 } else { env.sub_sid },
-                                    drawn,
+                                    if drawn || automatic_forced { 0 } else { env.sub_sid },
+                                    drawn || automatic_forced,
                                     source_transport_kbps,
                                     pre_audio,
                                 );
@@ -3111,9 +3117,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // (`env.sub_sid`), and the ladder only reports it when the server has no sidecar selected.
             let memory_burn = memory_subtitle_id(sub_decision.as_ref()).filter(|_| env.sub_sid == 0 && reencodes);
             let automatic_encode = automatic_forced && reencodes && !client_draws;
-            let preserve_external = automatic_forced && plan.playing.as_ref().is_some_and(|item|
-                item.subs.iter().any(|sub| sub.external && sub.selected));
-            let automatic_burn = (automatic_encode && !preserve_external).then(|| {
+            let automatic_burn = automatic_encode.then(|| {
                 let audio = encode_audio_id(false, audio_id, env.audio_sid, tracks, audio_prefs);
                 let lang = playing_audio_language(tracks, None, audio, audio_prefs);
                 plan.playing.as_ref().and_then(|item| automatic_forced_pick(item, &lang))
@@ -3121,8 +3125,6 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             });
             let burn_sub_sid = if let Some(id) = automatic_burn {
                 id
-            } else if automatic_encode {
-                0 // Keep a selected external subtitle on PMS without asking it to burn.
             } else if let Some(id) = memory_burn {
                 // First, ahead of `force_burn`: that arm names the profile-advertised id, 0 for a codec the
                 // app draws but PMS is not told about, which would drop a remembered pick it can burn.
@@ -3153,7 +3155,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // is excluded: `transcode_spec` rewrites a remux contract's id to `(0, client_subtitles)`, so
             // reporting the id there would make the first rebuild switch the burn off while the menu still
             // named it. That route keeps main's plan; carrying a burn across a remux seek is a follow-up.
-            let burn_rides_wire = burn_sub_sid > 0 && reencodes;
+            let mut burn_rides_wire = burn_sub_sid > 0 && reencodes;
             if burn_for_audio || force_burn || client_draws || reencode_burns_sidecar || burn_rides_wire {
                 plan.sub_sid = burn_sub_sid;
             }
@@ -3403,6 +3405,20 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     plan.enhancement,
                     audio,
                 );
+            }
+            // Some PMS versions ignore the requested id and burn the selected Part stream
+            // (docs/pms-api.md, M10). With a download left selected, only a decision that
+            // explicitly confirms the requested embedded track can authorize this burn.
+            if preserve_external && burn_rides_wire
+                && !decision.as_ref().is_some_and(|mc| decision_burns_subtitle(mc, burn_sub_sid))
+            {
+                burn_rides_wire = false;
+                plan.sub_sid = 0;
+                sp = transcode_spec_carrying_burn(
+                    &env.caps, rk, media_index, &session, &session,
+                    plx_plex::plex::TranscodeOffset::Fresh, encode_audio, 0, true, plan.contract,
+                );
+                decision = client.transcode_decision(off, &sp);
             }
             let mut accepted_pms_recipe = None;
             let mut accepted_pms_output = None;

@@ -613,8 +613,7 @@ fn intro_and_credits_skip_rows_follow_their_grants_in_the_player_group() {
         "the skips stand in the Player group, ahead of Up next: {order:?}");
 }
 
-/// **Audio & subtitles is Audio, Subtitles and Look**: the account groups wait for the account, the Look
-/// rows (this app's own) join them once the page has settled, and a loading page lists nothing.
+/// The account groups are separate from the local groups, and a loading page lists nothing.
 #[test]
 fn audio_and_subtitles_lists_audio_subtitles_and_look_once_the_page_has_settled() {
     use plx_os::i18n::msg;
@@ -623,10 +622,11 @@ fn audio_and_subtitles_lists_audio_subtitles_and_look_once_the_page_has_settled(
     let loaded = inputs_of(Kind::AudioSubtitles, Some(&prefs));
     let groups = groups_listed(&loaded);
     let headers: Vec<&str> = groups.iter().filter(|(_, f)| !f.is_empty()).map(|(h, _)| h.as_str()).collect();
-    assert_eq!(headers, [msg::settings_audio_group_audio(), msg::settings_audio_group_subtitles(), msg::settings_audio_group_look()]);
+    assert_eq!(headers, [msg::settings_audio_group_audio(), msg::settings_audio_group_subtitles(), msg::settings_audio_group_profile(), msg::settings_audio_group_look()]);
     let by_header = |h: &str| groups.iter().find(|(x, _)| x == h).map(|(_, f)| f.clone()).unwrap();
     assert_eq!(by_header(msg::settings_audio_group_audio()), vec![PickerKind::AudioLanguage]);
-    assert_eq!(by_header(msg::settings_audio_group_subtitles()), vec![PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::AutomaticForcedSubtitles]);
+    assert_eq!(by_header(msg::settings_audio_group_subtitles()), vec![PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]);
+    assert_eq!(by_header(msg::settings_audio_group_profile()), vec![PickerKind::AutomaticForcedSubtitles]);
     assert_eq!(by_header(msg::settings_audio_group_look()), vec![PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleColor]);
     // loading: nothing listed, so the first landing seats the page's top row
     assert!(fields_of(&FieldListInputs { busy: true, show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }).is_empty());
@@ -643,8 +643,9 @@ fn the_retry_button_stands_between_the_account_groups_and_look() {
     let mut form: FormTable<RowId, Action, SettingsPage> = FormTable::new(BAND);
     form.set(field_form(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }), None);
     let retry = form.index_of(&RowId::Retry).expect("Retry is listed after a failed load");
+    let local_mode = form.index_of(&RowId::Field(PickerKind::AutomaticForcedSubtitles)).unwrap();
     let size = form.index_of(&RowId::Field(PickerKind::SubtitleSize)).unwrap();
-    assert!(retry < size);
+    assert!(retry < local_mode && local_mode < size);
     let mut playback: FormTable<RowId, Action, SettingsPage> = FormTable::new(BAND);
     playback.set(field_form(&FieldListInputs { show_retry: true, ..inputs_of(Kind::Playback, None) }), None);
     assert!(playback.index_of(&RowId::Retry).is_none(), "Video & playback has no account to retry");
@@ -663,6 +664,24 @@ fn default_quality_reads_overridden_while_direct_play_is_forced() {
     assert_ne!(field_readout(PickerKind::Quality, Quality::Original, DirectPlayMode::Auto, None, crate::registry::empty_fixture()), "Overridden");
 }
 
+#[test]
+fn the_local_forced_mode_marks_only_the_plex_subtitle_rows_overridden() {
+    use plx_os::i18n::msg;
+    let _serial = plx_base::testlock::serial();
+    let seated = Whose::Profile("Maya".into());
+    for (field, overridden) in [
+        (PickerKind::AudioLanguage, false),
+        (PickerKind::SubtitleMode, true),
+        (PickerKind::SubtitleLanguage, true),
+        (PickerKind::ForcedSubtitles, true),
+    ] {
+        let row = RowId::Field(field);
+        assert_eq!(row_sentence(Kind::AudioSubtitles, Some(&row), "account", false,
+            DirectPlayMode::Auto, &seated, true),
+            if overridden { msg::settings_audio_automatic_forced_copy() } else { "account" });
+    }
+}
+
 /// **The sentence each field-list row states**: a Playback row and a Look row their own explanation,
 /// an account row, the Retry button and the Player HUD the page's, a status the page's whatever has
 /// focus, Default quality under Force the overridden sentence ahead of its own, and nobody seated the
@@ -674,7 +693,7 @@ fn every_field_list_row_states_its_own_sentence() {
     let page = "the page";
     let seated = Whose::Profile("Maya".into());
     let sentence = |kind, id: Option<&RowId>, status, force, whose: &Whose|
-        row_sentence(kind, id, page, status, if force { DirectPlayMode::Forced } else { DirectPlayMode::Auto }, whose).into_owned();
+        row_sentence(kind, id, page, status, if force { DirectPlayMode::Forced } else { DirectPlayMode::Auto }, whose, false).into_owned();
     for field in [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking,
         PickerKind::HdrOverlay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::RemoteControl, PickerKind::NextEpisode, PickerKind::DeckPress] {
         assert_eq!(sentence(Kind::Playback, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}");
