@@ -1,6 +1,6 @@
 # Płyń Privacy Policy
 
-Applies to Płyń (formerly PlxNative) 0.6.0. Last updated 7 December 2026.
+Applies to Płyń (formerly PlxNative) 0.6.0 and later. Last updated 18 December 2026.
 
 ## Who is responsible for Płyń data
 
@@ -33,6 +33,23 @@ To browse and play media, update watch progress and use server features, Płyń 
 directly with the Plex Media Servers you select. Those requests are handled by the selected server
 and its operator. Płyń’s developer does not receive them.
 
+## Remote control (Plex Companion)
+
+When signed in and Settings → Playback → **Remote control** is set to **On** (the default,
+reversible per profile), Płyń lets other Plex apps discover this television and control playback:
+
+- **On your local network:** Płyń announces its app name, client identifier, and local HTTP port
+  via Plex GDM multicast (`239.0.0.250`, UDP ports `32412` and `32414`) and listens on a local
+  TCP HTTP port (`32500` preferred on stable and Store installs, falling back to an OS-assigned
+  ephemeral port) for playback and navigation commands from Plex apps on your LAN.
+- **Through Plex services and owned servers:** Płyń opens a TLS WebSocket to Plex Cloud PubSub
+  (`wss://pubsub.plex.tv`) carrying your Plex user identifier, client identifier, and account
+  token, and polls owned Plex Media Servers (`/player/proxy/poll`, `/player/proxy/response`,
+  `/player/proxy/timeline`) for cast commands and timeline updates.
+
+Switching **Remote control** to **Off** closes the local listeners, sends a GDM disconnect notice,
+and disconnects PubSub and proxy polling. Płyń’s developer receives none of this traffic.
+
 ## Watch Party
 
 Watch Party lets people in different places watch the same title together, each playing their own
@@ -54,6 +71,19 @@ keeps in memory only. Anyone with the room code can join until the host locks th
 
 Płyń’s developer receives none of it, and the room code, names and titles are never written to the
 event log.
+
+## Update checks
+
+On direct installs of stable and release-candidate builds, Płyń checks whether a newer release is
+available by fetching static release metadata over HTTPS from `https://plyn.tv/releases/latest.json`
+at most once every 12 hours at launch (including before sign-in) and when returning from the
+background. The request carries only the app’s standard `User-Agent` header
+(`Plyn/<version> (LG webOS TV)`) and sends no Plex tokens, profile names, account data or device
+identifiers (`LGUDID`). That file is hosted on GitHub Pages (GitHub, Inc.), which sees this
+television’s IP address and `User-Agent` header while serving it. Płyń’s developer receives no
+tracking or personal data from update checks. You can turn update checks off at any time in
+Settings (`Check for updates`). Official LG Content Store builds keep update checks off and do
+not connect for them.
 
 ## Data stored on this television
 
@@ -83,7 +113,10 @@ answer only, for the Plex account that gave it: the permission itself is never s
 when a fresh check of the server no longer reaches the same address, at a sign-in or sign-out, at
 a profile switch unless the new profile reaches that server at the same address, or when the app
 returns from the background).
-It also keeps, for each profile, whether it has accepted the Watch Party notice.
+It also keeps, for each profile, whether it has accepted the Watch Party notice, and keeps in
+`update-check.json` whether update checks are enabled, the timestamp of the last check, the
+latest released version and release page address seen, and which version notices have already
+been shown.
 It keeps no bookmark of its own for where you stopped watching: playback position is held by your
 Plex Media Server. The Settings screen can sign out and remove Płyń data from this television.
 
@@ -100,7 +133,9 @@ profiles keeps it and signing out removes it.
 A queued report is deleted once sent, or at the moment you switch
 its category off or sign out. The event log and the error-output log are emptied every time the app launches, the crash log is
 kept until the television restarts (the television clears its temporary storage then), and the storage
-snapshot is replaced when its bounded status changes. **webOS gives an application no way to run code as it
+snapshot is replaced when its bounded status changes. The update-check state in `update-check.json`
+belongs to this television (like the app language preference) and is kept across sign-out; Delete
+all local data removes it. **webOS gives an application no way to run code as it
 is removed**, so the sign-in and the reporting answers can survive an uninstall — use Delete all
 local data before uninstalling if you want nothing of Płyń left on the television.
 
@@ -395,7 +430,8 @@ setup, and change either choice later in Settings → Privacy & data. Withdrawin
 reports of that category, removes queued records that are no longer permitted, and deletes that
 category's identifier from this television. Signing out does the same for both categories at once.
 One report that the sender had already picked up at the moment you withdraw or sign out may still
-be sent; no further report is picked up after it.
+be sent; no further report is picked up after it. On direct installs, automatic update checks can
+also be turned off at any time in Settings (`Check for updates`).
 
 To ask what a category holds for your installation, or to have it deleted, write to the contact
 below and quote the identifier Settings shows for that category — the Crash report ID for crash

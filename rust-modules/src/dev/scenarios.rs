@@ -57,6 +57,8 @@ pub(crate) mod poster_gate;
 pub(crate) mod tls_selftest;
 #[cfg(feature = "devtriggers")]
 pub(crate) mod toast_probe;
+#[cfg(feature = "devtriggers")]
+pub(crate) mod updater_probe;
 
 /// The dev triggers read ONCE at boot and consulted by the loop every frame after (each is
 /// documented where it is READ, below). Formerly `App::dev: DevFlags`; unchanged in shape.
@@ -1351,6 +1353,7 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         "picker-instant-dpad-seeking" => SettingsPage::Picker(PickerKind::InstantDpadSeeking),
         "picker-dolby-vision" => SettingsPage::Picker(PickerKind::DolbyVision),
         "picker-uri-engine" => SettingsPage::Picker(PickerKind::UriEngine),
+        "picker-receiver-audio" => SettingsPage::Picker(PickerKind::ReceiverAudio),
         "picker-skip-interval" => SettingsPage::Picker(PickerKind::SkipInterval),
         "picker-remote-control" => SettingsPage::Picker(PickerKind::RemoteControl),
         // root → Playback → the Player HUD page (`SettingsPage::boot_trail`; BACK dismisses the surface, see there)

@@ -77,7 +77,12 @@ static SERVICES: Services = Services {
         device_id,
     },
     secure: SecureHooks::NONE,
-    system: SystemHooks { go_home, poll_home: SystemHooks::NONE.poll_home, deliver_toast },
+    system: SystemHooks {
+        go_home,
+        poll_home: SystemHooks::NONE.poll_home,
+        deliver_toast,
+        open_updater: SystemHooks::NONE.open_updater,
+    },
     storage: StorageHooks::NONE,
     layout: Layout::DERIVED,
     // One crate serves the Mac (libcurl in the dyld shared cache: `libcurl.4.dylib`) and Linux/WSLg (`.so.4`),
@@ -91,6 +96,10 @@ static SERVICES: Services = Services {
         sink: SINK,
         display_sink: DISPLAY,
         uri_media: LegacyWebosMedia::NONE.uri_media,
+        start_sound_output_watch: LegacyWebosMedia::NONE.start_sound_output_watch,
+        stop_sound_output_watch: LegacyWebosMedia::NONE.stop_sound_output_watch,
+        poll_sound_output: LegacyWebosMedia::NONE.poll_sound_output,
+        kadp_feed_available: LegacyWebosMedia::NONE.kadp_feed_available,
     },
 };
 

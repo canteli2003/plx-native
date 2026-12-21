@@ -108,6 +108,8 @@ fn build_privacy_policy(provider: Option<StorePrivacyProvider>) -> String {
         plx_os::i18n::msg::settings_legal_privacy_servers_body(),
         plx_os::i18n::msg::settings_legal_privacy_watch_party(),
         plx_os::i18n::msg::settings_legal_privacy_watch_party_body(),
+        plx_os::i18n::msg::settings_legal_privacy_updates(),
+        plx_os::i18n::msg::settings_legal_privacy_updates_body(),
         plx_os::i18n::msg::settings_legal_privacy_local(),
         plx_os::i18n::msg::settings_legal_privacy_local_body(),
         plx_os::i18n::msg::settings_legal_privacy_plaintext_body(),
@@ -445,7 +447,7 @@ impl DocumentPage {
             entry,
             reader: DocumentReader::new(),
             crumb: plx_os::i18n::msg::settings_title(),
-            title: plx_os::i18n::msg::settings_about_title(),
+            title: plx_os::i18n::msg::settings_about_heading(),
             subtitle: plx_os::i18n::msg::settings_about_subtitle(),
             body: Cow::Borrowed(&ABOUT),
             qr: None,
@@ -641,6 +643,40 @@ mod tests {
             }
             let stored = plx_os::i18n::msg::settings_legal_privacy_local_body_in(&locale);
             assert!(stored.contains("Watch Party"), "{preference:?} does not say the notice answer is kept");
+        }
+    }
+
+    #[test]
+    fn the_policy_discloses_update_checks_in_every_language() {
+        use plx_os::i18n::{LocaleContext, SHIPPED};
+        let policy = privacy_policy();
+        let watch_party = policy
+            .find(plx_os::i18n::msg::settings_legal_privacy_watch_party_body())
+            .expect("the Watch Party section");
+        let updates = policy
+            .find(plx_os::i18n::msg::settings_legal_privacy_updates_body())
+            .expect("the Update checks section");
+        let local = policy
+            .find(plx_os::i18n::msg::settings_legal_privacy_local_body())
+            .expect("the local storage section");
+        assert!(watch_party < updates && updates < local, "update checks follow Watch Party before local storage");
+        for preference in SHIPPED {
+            let locale = LocaleContext::resolve(preference, None, None, None, None);
+            let body = plx_os::i18n::msg::settings_legal_privacy_updates_body_in(&locale);
+            let settings_word = plx_os::i18n::msg::settings_account_settings_in(&locale);
+            for kept in [
+                "plyn.tv/releases/latest.json",
+                "12",
+                "GitHub Pages",
+                "User-Agent",
+                "LG webOS TV",
+                "IP",
+                settings_word,
+            ] {
+                assert!(body.contains(kept), "{preference:?} updates_body drops {kept:?}");
+            }
+            let stored = plx_os::i18n::msg::settings_legal_privacy_local_body_in(&locale);
+            assert!(stored.contains("update-check.json"), "{preference:?} does not name update-check.json");
         }
     }
 
@@ -1356,7 +1392,7 @@ mod tests {
             let _guard = language_on_this_thread_for_test(language);
             let tag = language.tag();
             for page in Page::ALL.into_iter().map(|p| (p.title(), p.subtitle())).chain([(
-                plx_os::i18n::msg::settings_about_title(), plx_os::i18n::msg::settings_about_subtitle())])
+                plx_os::i18n::msg::settings_about_heading(), plx_os::i18n::msg::settings_about_subtitle())])
             {
                 let (title, subtitle) = page;
                 let h = layout.title_view(title).with_measure(&ShippedMeasure).measure_h(layout.narrative.w);
@@ -1407,5 +1443,27 @@ mod tests {
             }
         }
         assert!(out.is_empty(), "{}", out.join("\n"));
+    }
+
+    #[test]
+    fn about_page_uses_plyn_while_non_pl_be_row_keeps_ascii() {
+        use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
+        let _serial = plx_base::testlock::serial();
+        for language in SHIPPED {
+            let _guard = language_on_this_thread_for_test(language);
+            let tag = language.tag();
+            let row_title = plx_os::i18n::msg::settings_about_title();
+            if matches!(tag, "pl" | "be") {
+                assert!(row_title.contains("Płyń"), "{tag} settings.about.title should use Płyń: {row_title:?}");
+                assert!(!row_title.contains("Plyn"), "{tag} settings.about.title should not use Plyn: {row_title:?}");
+            } else {
+                assert!(row_title.contains("Plyn"), "{tag} settings.about.title should keep Plyn: {row_title:?}");
+                assert!(!row_title.contains("Płyń"), "{tag} settings.about.title should not use Płyń: {row_title:?}");
+            }
+            let page = DocumentPage::about(EntryId(0));
+            assert_eq!(page.title, "Płyń", "{tag} About page title should be Płyń");
+            let body = plx_os::i18n::msg::settings_about_body("abc1234", "1.0.0");
+            assert!(body.contains("Płyń"), "{tag} settings.about.body should use Płyń: {body:?}");
+        }
     }
 }

@@ -474,7 +474,9 @@ impl ConsentMachine {
 /// path (a stored boot, the boot picker's pick, a change of profile, a fresh sign-in, a sign-out) and
 /// puts the restore before the `Ready` of the same step, which is why `follow_auth_landing` no longer
 /// has one. A republication of the SAME seat (a roster refresh) restores nothing, so a pick in flight
-/// is not clobbered.
+/// is not clobbered — except once when the initial restore for that seat read an unloaded or
+/// mismatched session cache (e.g. after a failed Discovery write) and `TakeReady` or `RefreshCache`
+/// subsequently settles it ([`SeatWatch::refresh_if_settled`]).
 ///
 /// Process start is the first seat, `Unseated`: boot restores the cells for it itself
 /// (`boot::restore_player_preferences`), so a watch starts there too.
@@ -489,22 +491,44 @@ impl ConsentMachine {
 struct SeatWatch {
     restored: plx_plex::plex::session::Seat,
     arm_pending: bool,
+    /// True when the latest restore for a `Seated` profile ran while `session::peek_settled()` was
+    /// missing or belonged to another stamp (for example because a failed Discovery save unloaded
+    /// the cache before `ProfileReady` published the profile). Cleared once `TakeReady` or
+    /// `RefreshCache` settles the cache for `self.restored` and re-restores the profile cells/HUD.
+    cache_stale: bool,
 }
 
 impl SeatWatch {
     fn new() -> Self {
-        Self { restored: plx_plex::plex::session::Seat::Unseated, arm_pending: true }
+        Self { restored: plx_plex::plex::session::Seat::Unseated, arm_pending: true, cache_stale: false }
     }
 
-    /// The process now occupies `seat`. Restore for it if that is a change; say whether it was.
+    fn settled_for_seat(seat: &plx_plex::plex::session::Seat)
+        -> Option<std::sync::Arc<plx_plex::plex::session::Session>> {
+        let plx_plex::plex::session::Seat::Seated { stamp, .. } = seat else { return None };
+        let settled = plx_plex::plex::session::peek_settled()?;
+        if settled.client_id.is_empty()
+            || settled.account_token.is_empty()
+            || plx_plex::plex::session::account_stamp(&settled) != *stamp
+        {
+            return None;
+        }
+        Some(settled)
+    }
+
+    /// The process now occupies `seat`. Restore for it if that is a change (or if the seated
+    /// profile previously restored from an unloaded cache and that cache is now settled).
     fn arrive(&mut self, seat: plx_plex::plex::session::Seat) -> bool {
         if self.restored == seat {
-            return false;
+            return self.refresh_if_settled().is_some();
         }
-        plx_media::route::restore_profile_rows(&plx_plex::plex::session::peek(), &seat,
+        let settled = Self::settled_for_seat(&seat);
+        let record = settled.clone().unwrap_or_else(plx_plex::plex::session::peek);
+        plx_media::route::restore_profile_rows(&record, &seat,
             plx_media::route::Overrides { quality: crate::dev::playback_quality_override() });
         let seated = seat.user().is_some();
         self.restored = seat;
+        self.cache_stale = seated && settled.is_none();
         if seated && std::mem::take(&mut self.arm_pending) {
             crate::dev::scenarios::arm_audio_enhancements();
             if let Some(user) = self.restored.user() {
@@ -512,6 +536,19 @@ impl SeatWatch {
             }
         }
         true
+    }
+
+    /// Re-restore the currently seated profile's cells once a previously unloaded/stale session
+    /// cache settles for it. Returns the seat when a re-restore ran so the caller can refresh HUD.
+    fn refresh_if_settled(&mut self) -> Option<plx_plex::plex::session::Seat> {
+        if !self.cache_stale {
+            return None;
+        }
+        let settled = Self::settled_for_seat(&self.restored)?;
+        plx_media::route::restore_profile_rows(&settled, &self.restored,
+            plx_media::route::Overrides { quality: crate::dev::playback_quality_override() });
+        self.cache_stale = false;
+        Some(self.restored.clone())
     }
 }
 
@@ -635,6 +672,7 @@ pub(crate) struct Bridge<'a> {
     pub(super) huds: &'a mut super::adapters::huds::HudDriver,
     pub(super) watch_party: &'a mut super::watch_party::WatchParty,
     pub(super) companion: &'a mut super::adapters::companion::CompanionOwner,
+    pub(super) update: &'a mut super::adapters::update::UpdateDriver,
     pub(super) retained: &'a mut BridgeRetained,
 }
 
@@ -665,6 +703,7 @@ pub(crate) struct BridgeRetained {
     initial_subhash: u64,
 
     session_ready: Option<(u64, plx_session::auth::owner::ProfileScope, plx_plex::plex::session::ServerRef, String, plx_session::auth::owner::ReadyInstall)>,
+    published_profile: Option<std::sync::Arc<plx_plex::plex::session::CurrentProfile>>,
     /// The seat the per-profile cells (the player settings and trailer autoplay) were last restored for ([`SeatWatch`]).
     seat_watch: SeatWatch,
     /// Last server catalog inputs observed (`(tenure, visible_gen, user, stamp, browse_stamp, live_definitive)`),
@@ -951,7 +990,8 @@ impl BridgeRetained {
                 hubs, listing:plx_data::stores::browse::ListingSnapshot::empty(),
                 directory:Default::default(), section_hubs:plx_data::stores::browse::HubsSnapshot::empty(),
                 search:Default::default(),
-            }, stores, false, super::adapters::companion::CompanionOwner::disabled());
+            }, stores, false, super::adapters::companion::CompanionOwner::disabled(),
+            super::adapters::update::UpdateDriver::disabled());
         retained.screen_inputs.runtime_policy = initial.runtime_policy.map(super::bootstrap::RuntimePolicy::inputs).unwrap_or_default();
         retained.screen_inputs.preferences = initial.ui_preferences.clone();
         // Frozen historical boots derive only their captured install language, never ambient state.
@@ -975,7 +1015,8 @@ impl BridgeRetained {
         Self::with_measure(&TTF, now_us, shell, init, super::adapters::session::SessionAdapter::live(mt),
             consent, super::adapters::consent::ConsentAdapter::live(),
             super::adapters::stores::StoreRunner::live(),
-            super::adapters::companion::CompanionOwner::live(plx_base::paths::flavour()))
+            super::adapters::companion::CompanionOwner::live(plx_base::paths::flavour()),
+            super::adapters::update::UpdateDriver::live())
     }
 
     /// The same bridge over a measure that needs no fonts — the ONLY constructor a host test may
@@ -997,7 +1038,8 @@ impl BridgeRetained {
             super::adapters::session::SessionAdapter::fixture(), Default::default(),
             super::adapters::consent::ConsentAdapter::fixture(),
             super::adapters::stores::StoreRunner::held(),
-            super::adapters::companion::CompanionOwner::disabled());
+            super::adapters::companion::CompanionOwner::disabled(),
+            super::adapters::update::UpdateDriver::disabled());
         retained.metadata_alt_host = |request, _| request.answer(None);
         retained.card_motion_policy = super::card_motion_policy::Capture::neutral();
         // Keep the test SessionMachine unseated; Search's initial household input, like
@@ -1011,7 +1053,8 @@ impl BridgeRetained {
         consent: plx_telemetry::telemetry::consent::Consent,
         consent_adapter: super::adapters::consent::ConsentAdapter,
         store_runner: super::adapters::stores::StoreRunner,
-        companion: super::adapters::companion::CompanionOwner) -> (super::runtime_owners::RuntimeOwners, Self) {
+        companion: super::adapters::companion::CompanionOwner,
+        update: super::adapters::update::UpdateDriver) -> (super::runtime_owners::RuntimeOwners, Self) {
         let stores = plx_data::stores::Stores::default();
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         let browse = stores.capture_browse(&mut directory, &plx_data::browse::BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
@@ -1027,7 +1070,7 @@ impl BridgeRetained {
             hubs: stores.hubs.snapshot(), listing: browse.listing,
             directory: browse.directory, section_hubs: browse.section_hubs,
             search: Default::default(),
-        }, stores, true, companion);
+        }, stores, true, companion, update);
         super::adapters::stores::refill_client_keys(&mut retained.client_keys);
         retained.search = runtime.bridge(&mut retained).capture_search_publication();
         (runtime, retained)
@@ -1083,7 +1126,8 @@ impl BridgeRetained {
         let (runtime, mut retained) = Self::with_publications_and_stores(measure, now_us, super::platform::Platform::HOST_TEST.shell, init,
             session_adapter, consent,
             consent_adapter, super::adapters::stores::StoreRunner::held(), reads, Default::default(), true,
-            super::adapters::companion::CompanionOwner::disabled());
+            super::adapters::companion::CompanionOwner::disabled(),
+            super::adapters::update::UpdateDriver::disabled());
         retained.metadata_alt_host = |request, _| request.answer(None);
         retained.card_motion_policy = super::card_motion_policy::Capture::neutral();
         (runtime, retained)
@@ -1095,9 +1139,10 @@ impl BridgeRetained {
         consent_adapter: super::adapters::consent::ConsentAdapter,
         store_runner: super::adapters::stores::StoreRunner,
         reads: StorePublications, stores: plx_data::stores::Stores, live_screen_inputs: bool,
-        companion: super::adapters::companion::CompanionOwner) -> (super::runtime_owners::RuntimeOwners, Self) {
+        companion: super::adapters::companion::CompanionOwner,
+        update: super::adapters::update::UpdateDriver) -> (super::runtime_owners::RuntimeOwners, Self) {
         let mut runtime = super::runtime_owners::RuntimeOwners::new(
-            init, session_adapter, consent, consent_adapter, stores, store_runner, companion);
+            init, session_adapter, consent, consent_adapter, stores, store_runner, companion, update);
         let mut retained = Self {
             session_cache_generation: plx_plex::plex::session::visible_generation(),
             plex_visual_inputs: Default::default(),
@@ -1113,6 +1158,7 @@ impl BridgeRetained {
             #[cfg(feature = "devtriggers")]
             api_profile_admission: None,
             session_ready: None,
+            published_profile: None,
             seat_watch: SeatWatch::new(),
             last_catalog_check: None,
             last_catalog_written: None,
@@ -1215,6 +1261,9 @@ impl Bridge<'_> {
         let generation = plx_plex::plex::session::visible_generation();
         if self.retained.session_cache_generation != generation {
             self.retained.session_cache_generation = generation;
+            if let Some(seat) = self.retained.seat_watch.refresh_if_settled() {
+                self.huds_refresh_for(&seat);
+            }
             d.present.note_in_scope(plx_machine::present::Scope::Page,
                 plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Landing(MachineId::Session)));
         }
@@ -1853,6 +1902,54 @@ impl Bridge<'_> {
         true
     }
 
+    pub(crate) fn publish_update(&mut self) -> bool {
+        if !self.retained.live_screen_inputs { return false; }
+        let view = self.update.view();
+        let offered = self.update.offered();
+        let dot_changed = self.retained.chrome.set_update_notice(view.offer.as_ref().is_some_and(|o| o.dot));
+        let inputs_changed = self.retained.screen_inputs.update != view
+            || self.retained.screen_inputs.update_check_offered != offered;
+        if inputs_changed {
+            self.retained.screen_inputs.update = view;
+            self.retained.screen_inputs.update_check_offered = offered;
+            self.retained.screen_inputs.revision = self.retained.screen_inputs.revision.wrapping_add(1);
+        }
+        dot_changed || inputs_changed
+    }
+
+    pub(crate) fn update_pump(&mut self, now_ms: u32, main_ui: bool, playing: bool) {
+        let now_s = self.retained.instant();
+        self.update.pump(now_ms, now_s, main_ui, playing);
+    }
+
+    pub(crate) fn update_resumed(&mut self) {
+        self.update.resumed();
+    }
+
+    pub(crate) fn update_set_enabled(&mut self, on: bool) {
+        self.update.set_enabled(on);
+    }
+
+    pub(crate) fn update_menu_shown(&mut self) {
+        self.update.menu_shown();
+    }
+
+    pub(crate) fn update_erased(&mut self) {
+        self.update.erased();
+    }
+
+    pub(crate) fn update_request_open(&mut self) -> bool {
+        self.update.request_open()
+    }
+
+    pub(crate) fn update_poll_open(&mut self) -> Option<plx_os::tv::updater::Opened> {
+        self.update.poll_open()
+    }
+
+    pub(crate) fn update_view(&self) -> plx_data::update_check::UpdateView {
+        self.update.view()
+    }
+
     fn capture_screen_inputs(&mut self) -> bool {
         self.capture_screen_inputs_with(plx_plex::plex::session::screen_input_revision)
     }
@@ -1896,6 +1993,7 @@ impl Bridge<'_> {
             next_episode_mode: Some(plx_media::route::next_episode_mode()),
             skip_interval: Some(plx_media::route::skip_interval()),
             uri_engine: Some(plx_media::route::uri_engine()),
+            receiver_audio: Some(plx_media::route::receiver_audio()),
             dolby_vision_mode: Some(plx_media::route::dolby_vision_mode()),
             ..Default::default()
         });
@@ -1917,6 +2015,8 @@ impl Bridge<'_> {
         } else { Vec::new() };
         if *next.deletable != deletable { next.deletable = std::sync::Arc::new(deletable); }
         next.resolution_offered = plx_os::tv::device::ui_resolution_offered();
+        next.receiver_offer = plx_os::tv::sound::current_offer();
+        plx_media::route::set_receiver_offer(next.receiver_offer);
         next.system_face = plx_media::player::text_style::system_face_letters();
         if self.retained.screen_grant_key != Some(key) {
             let session = &grant_session;
@@ -2153,6 +2253,7 @@ impl Bridge<'_> {
         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
         let session = self.browse_session();
         let outcome = self.stores.browse_run_outcome(cmd, &session.input(&self.retained.client_keys));
+        self.stores.drain_browse_reread_keys();
         self.start_store_jobs_of(StoreId::Browse);
         outcome
     }
@@ -2186,9 +2287,16 @@ impl Bridge<'_> {
         use plx_plex::plex::session;
         let controlled = !self.retained.live_screen_inputs || plx_data::stores::tape::active();
         let owner = self.session.read().0;
+        let profile = if controlled {
+            self.retained.published_profile.clone().unwrap_or_else(|| self.retained.screen_inputs.profile.clone())
+        } else if !self.session_adapter.publishes_globally() {
+            self.retained.published_profile.clone().unwrap_or_else(session::current_snapshot)
+        } else {
+            session::current_snapshot()
+        };
         self.retained.pending_person_open = Some(PendingPersonOpen {
             command, sender, scope: owner.scope.0, owner_epoch: owner.flow_epoch, controlled,
-            profile: if controlled { self.retained.screen_inputs.profile.clone() } else { session::current_snapshot() },
+            profile,
             tenure: if controlled { 0 } else { session::tenure() },
             session: controlled.then(|| self.retained.screen_inputs.session.clone()),
         });
@@ -2282,7 +2390,7 @@ impl Bridge<'_> {
         let capture = &mut self.retained.store_session;
         let previous_session = capture.observed.clone();
         if controlled {
-            let profile = &self.retained.screen_inputs.profile;
+            let profile = self.retained.published_profile.as_ref().unwrap_or(&self.retained.screen_inputs.profile);
             let key = profile.user.as_ref().map_or("", |user| user.uuid.as_str());
             if !capture.controlled || capture.profile_generation != profile.generation || capture.profile_key != key
                 || (self.retained.screen_inputs.settled && (capture.observed.client_id != self.retained.screen_inputs.session.client_id
@@ -2292,12 +2400,18 @@ impl Bridge<'_> {
             capture.session = self.retained.screen_inputs.settled_session().cloned();
             capture.observed = self.retained.screen_inputs.session.clone();
             capture.visible_generation = self.retained.screen_inputs.visible_generation;
-            capture.profile_generation = self.retained.screen_inputs.profile.generation;
-            let key = self.retained.screen_inputs.profile.user.as_ref().map_or("", |user| user.uuid.as_str());
+            capture.profile_generation = profile.generation;
             if capture.profile_key != key { capture.profile_key.clear(); capture.profile_key.push_str(key); }
             capture.revision = None;
         } else {
             if !capture.refill_store_session(session::screen_input_revision) { return false; }
+            if !self.session_adapter.publishes_globally() {
+                if let Some(published) = &self.retained.published_profile {
+                    capture.profile_generation = published.generation;
+                    let key = published.user.as_ref().map_or("", |user| user.uuid.as_str());
+                    if capture.profile_key != key { capture.profile_key.clear(); capture.profile_key.push_str(key); }
+                }
+            }
         }
         if controlled && !std::sync::Arc::ptr_eq(&previous_session, &capture.observed) {
             capture.household = capture.observed.household_ids();
@@ -2932,6 +3046,15 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
         }
     }
 
+    /// [`Self::held_keys`] for a foreground resume or cover re-read: for the Library family, also
+    /// marks retained shelves outside the hold band as needing watch-state read-back on scroll-back.
+    pub(crate) fn reread_held_keys(&mut self, arg: &AppArg) -> plx_data::stores::HeldKeys {
+        match arg {
+            arg if arg.is_library_family() => self.stores.library_reread_held_keys(),
+            _ => self.held_keys(arg),
+        }
+    }
+
     /// The Home sources, in display order: what a Home re-read asks one quiet refetch of each.
     pub(crate) fn hub_source_ids(&self) -> Vec<plx_plex::plex::ServerId> {
         self.stores.hubs.source_ids()
@@ -3035,6 +3158,7 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
         let directory = self.retained.directory.view();
         let out = { let _step = plx_base::step::StepScope::enter(); self.stores.hubs.run_with_directory(cmd, directory, &self.retained.client_keys) };
+        self.stores.drain_hubs_reread_keys();
         self.start_store_jobs_of(StoreId::Hubs);
         out
     }
@@ -3314,6 +3438,12 @@ impl Bridge<'_> {
         self.retained.chrome.room()
     }
 
+    #[cfg(all(test, feature = "sim"))]
+    pub(crate) fn bar_update_notice(&self, pages: &plx_ui::dispatch::Dispatcher<AppHost>) -> bool {
+        pages.bar_presented(Rig::navigation_presentation(self, &pages.nav)).is_some()
+            && self.retained.chrome.update_notice()
+    }
+
     /// The wall time of the clock reading last published ([`Self::publish_clock`]; `None` without a
     /// reading or without the zone's offset), for the app code that derives from it outside any
     /// screen's views (the HUD model's projected finish time).
@@ -3502,6 +3632,7 @@ impl Bridge<'_> {
                 super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
                 let directory = self.retained.directory.view();
                 let outcome = { let _step = plx_base::step::StepScope::enter(); self.stores.hubs.run_with_directory(c.clone(), directory, &self.retained.client_keys) };
+                self.stores.drain_hubs_reread_keys();
                 if outcome.changed { fx.invalidate(plx_machine::present::Provenance::Landing(to)); }
                 let due = outcome.endpoints;
                 self.start_store_jobs_of(StoreId::Hubs);
@@ -4547,12 +4678,18 @@ impl Bridge<'_> {
             }
             SessionFx::PublishProfile(publication) => {
                 if self.session.publication_is_current(&publication) {
+                    let published = std::sync::Arc::new(plx_plex::plex::session::CurrentProfile {
+                        user: publication.profile.clone(),
+                        generation: publication.scope.0,
+                        stamp: publication.stamp.clone(),
+                    });
                     if let Some(seat) = self.session_adapter.publish_profile(publication) {
                         let arrived = seat.clone();
                         if self.retained.seat_watch.arrive(seat) {
                             self.huds_refresh_for(&arrived);
                         }
                     }
+                    self.retained.published_profile = Some(published);
                     if let Some(io) = &mut self.retained.home_io {
                         io.profile = self.session_adapter.profile_resource_view().expect("controlled publisher");
                     }
@@ -4560,6 +4697,9 @@ impl Bridge<'_> {
             }
             SessionFx::Ready { epoch, scope, server, token, install } => {
                 if self.session.ready_is_current(epoch, scope) {
+                    if let Some(seat) = self.retained.seat_watch.refresh_if_settled() {
+                        self.huds_refresh_for(&seat);
+                    }
                     self.retained.session_ready = Some((epoch, scope, server, token, install));
                 }
             }
@@ -5768,6 +5908,12 @@ pub(crate) fn open_account_menu(d: &mut Dispatcher<AppHost>) {
 /// Is the profile menu up (any phase)?
 pub(crate) fn account_menu_up(d: &Dispatcher<AppHost>) -> bool {
     surface_up(d, |a| matches!(a, AppArg::AccountMenu))
+}
+
+/// Is the fallback update panel up or already queued for presentation?
+pub(crate) fn update_panel_up(d: &Dispatcher<AppHost>) -> bool {
+    surface_up(d, |a| matches!(a, AppArg::UpdatePanel))
+        || d.has_parked_nav(|op| matches!(op, NavOp::Present(AppArg::UpdatePanel)))
 }
 
 /// The profile menu's own cursor, for the focus probe — the surface's state, read where the

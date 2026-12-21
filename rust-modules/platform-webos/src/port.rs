@@ -23,6 +23,19 @@ const DISPLAY: &dyn plx_os::tv::sink::DisplaySink = &crate::webos::video_sink::S
 #[cfg(test)]
 const DISPLAY: &dyn plx_os::tv::sink::DisplaySink = SINK;
 
+#[cfg(all(feature = "play-feed", target_arch = "arm", target_os = "linux", not(feature = "sim"), not(test)))]
+fn kadp_feed_available() -> bool {
+    extern "C" {
+        fn plx_kadp_feed_available() -> c_int;
+    }
+    unsafe { plx_kadp_feed_available() != 0 }
+}
+
+#[cfg(not(all(feature = "play-feed", target_arch = "arm", target_os = "linux", not(feature = "sim"), not(test))))]
+fn kadp_feed_available() -> bool {
+    false
+}
+
 /// The Developer Mode install directory of the shipped app: the payload's last resort when `/proc/self/exe`
 /// cannot be read (not expected on a device), which the table's `layout` states. `paths` spells the same
 /// directory once more, as the migration source for the pre-flavour `auth.json`; a test below holds the two
@@ -55,6 +68,10 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
         go_home: crate::webos::go_home,
         poll_home: crate::webos::poll_home,
         deliver_toast: crate::webos::toast::deliver,
+        #[cfg(not(feature = "hosted-entry"))]
+        open_updater: crate::webos::updater::open,
+        #[cfg(feature = "hosted-entry")]
+        open_updater: plx_os::tv::SystemHooks::NONE.open_updater,
     },
     storage: plx_os::tv::StorageHooks { authority: plx_os::tv::authority::Authority::Helper },
     // The derivation, with the one thing only webOS knows: the Developer Mode install directory, the
@@ -80,6 +97,19 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
         sink: SINK,
         display_sink: DISPLAY,
         uri_media: crate::webos::URI_MEDIA,
+        #[cfg(not(feature = "hosted-entry"))]
+        start_sound_output_watch: crate::webos::sound_watch::start,
+        #[cfg(feature = "hosted-entry")]
+        start_sound_output_watch: plx_os::tv::LegacyWebosMedia::NONE.start_sound_output_watch,
+        #[cfg(not(feature = "hosted-entry"))]
+        stop_sound_output_watch: crate::webos::sound_watch::stop,
+        #[cfg(feature = "hosted-entry")]
+        stop_sound_output_watch: plx_os::tv::LegacyWebosMedia::NONE.stop_sound_output_watch,
+        #[cfg(not(feature = "hosted-entry"))]
+        poll_sound_output: crate::webos::sound_watch::poll,
+        #[cfg(feature = "hosted-entry")]
+        poll_sound_output: plx_os::tv::LegacyWebosMedia::NONE.poll_sound_output,
+        kadp_feed_available,
     },
 };
 
