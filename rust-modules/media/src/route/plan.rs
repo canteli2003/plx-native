@@ -2600,6 +2600,9 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // FO: which of the three subtitle states this landing is in, and what the audio follow
             // and the first-frame names re-match need of the item (neither can read the metadata store).
             let automatic_forced = sub_decision.is_some_and(|d| d.source == SubPickSource::AutomaticForced);
+            // A drawable selected sidecar wins at rung 2. A selected external stream that
+            // cannot be drawn can still fall through to automatic; never replace its PMS
+            // selection just to try an embedded forced track.
             let preserve_external = automatic_forced && plan.playing.as_ref().is_some_and(|item|
                 item.subs.iter().any(|sub| sub.external && sub.selected));
             let consulted_memo = if automatic_forced {
@@ -4570,7 +4573,7 @@ fn embedded_subtitle_renderable(codec: &str) -> bool {
 }
 
 /// The subtitle to turn ON at the start of a DIRECT-PLAY, from the server's own per-part
-/// selection (rung 4 of [`pick_subtitle`]'s ladder: a remembered pick outranks it) — returning
+/// selection (rung 5 of [`pick_subtitle`]'s ladder: a remembered pick outranks it) — returning
 /// (stream id, embedded-subtitle ordinal for the client renderer), or
 /// None to start with subtitles off (the shipped behaviour when the server has no selection).
 ///
@@ -4775,13 +4778,13 @@ pub(super) struct SubDecision {
 /// otherwise falls through to the next. Never to Off, except a remembered Off and Forced only (the
 /// forced track or nothing): neither falls through.
 ///   1. This playback's own pick, including an explicit pre-play track or Off;
-///   2. The local automatic forced-only rule, ahead of any server selection;
-///   3. A subtitle the SERVER has selected and the app draws itself
+///   2. A subtitle the SERVER has selected and the app draws itself
 ///      (`metadata::server_selected_sidecar`): memory is not consulted, and the server's pick stands;
-///   4. what the profile remembered for the show: a track (`track_memory::match_subtitle`; a
+///   3. what the profile remembered for the show: a track (`track_memory::match_subtitle`; a
 ///      remembered sidecar picks this file's same-language sidecar, see [`memory_subtitle`]), Off, or
 ///      Forced only (`track_memory::match_forced_only`, judged by the language of the audio that
 ///      is PLAYING);
+///   4. The local automatic forced-only rule; a missing forced match shows nothing;
 ///   5-8. PMS's embedded selection, the show's settings, the account's, else Off
 ///      ([`pick_dp_subtitle_account`]).
 ///
@@ -4802,15 +4805,11 @@ pub(super) fn pick_subtitle(
     if item.sub_choice == plx_data::metadata::SubPick::Off {
         return SubDecision { pick: None, source: SubPickSource::Override, miss: None };
     }
-    if account.automatic_forced
-        && matches!(item.kind.as_str(), "movie" | "episode")
-        && item.sub_choice == plx_data::metadata::SubPick::Server
+    if item.sub_choice == plx_data::metadata::SubPick::Server
+        && plx_data::metadata::server_selected_sidecar(item).is_some()
     {
-        return SubDecision {
-            pick: automatic_forced_pick(item, audio_lang),
-            source: SubPickSource::AutomaticForced,
-            miss: None,
-        };
+        // The landing restores this selection itself: it has no embedded ordinal.
+        return SubDecision { pick: None, source: SubPickSource::Server, miss: None };
     }
     let mut miss = None;
     if let Some(memo) = consulted_memory(item, override_id, memory) {
@@ -4819,7 +4818,15 @@ pub(super) fn pick_subtitle(
             Err(reason) => miss = Some(reason),
         }
     }
-    let source = if subs.iter().any(|s| s.selected) {
+    if account.automatic_forced
+        && matches!(item.kind.as_str(), "movie" | "episode")
+        && item.sub_choice == plx_data::metadata::SubPick::Server
+    {
+        return SubDecision { pick: automatic_forced_pick(item, audio_lang), source: SubPickSource::AutomaticForced, miss };
+    }
+    let source = if item.sub_choice != plx_data::metadata::SubPick::Server {
+        SubPickSource::Override
+    } else if subs.iter().any(|s| s.selected) {
         SubPickSource::Server
     } else if prefs.subtitle.is_some() {
         SubPickSource::Show

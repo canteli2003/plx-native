@@ -702,13 +702,36 @@ fn both_halves_of_a_pick_follow_one_gate() {
 }
 
 #[test]
+fn automatic_forced_subtitles_defer_to_memory_and_handle_a_declined_match() {
+    let item = episode(vec![
+        text_sub(1, "eng", ""), forced(text_sub(2, "eng", "")),
+        server_selected(text_sub(3, "spa", "")),
+    ]);
+    let settings = SubtitleLangPrefs { automatic_forced: true, ..always_english() };
+    let pick = |audio, memory| pick_subtitle(&item, &NO_SHOW_RULES(), settings, audio, None, Some(memory));
+    assert_eq!(pick("eng", &track_memo("eng")), SubDecision {
+        pick: Some((1, 0)), source: SubPickSource::Memory, miss: None,
+    });
+    assert_eq!(pick("eng", &SubtitleMemo::Off), SubDecision {
+        pick: None, source: SubPickSource::Memory, miss: None,
+    });
+    let missing = track_memo("fra");
+    assert_eq!(pick("eng", &missing), SubDecision {
+        pick: Some((2, 1)), source: SubPickSource::AutomaticForced, miss: Some("language"),
+    });
+    assert_eq!(pick("jpn", &missing), SubDecision {
+        pick: None, source: SubPickSource::AutomaticForced, miss: Some("language"),
+    });
+}
+
+#[test]
 fn automatic_forced_subtitles_defer_to_a_pick_in_this_playback_and_require_matching_audio() {
     let item = episode(vec![
         server_selected(text_sub(1, "eng", "")), forced(text_sub(2, "spa", "")),
     ]);
     let settings = SubtitleLangPrefs { automatic_forced: true, ..always_english() };
     let pick = |audio, override_id| pick_subtitle(
-        &item, &NO_SHOW_RULES(), settings, audio, override_id, Some(&SubtitleMemo::Off),
+        &item, &NO_SHOW_RULES(), settings, audio, override_id, None,
     );
     assert_eq!(pick("spa", None).pick, Some((2, 1)));
     for audio in ["eng", "jpn", "", "und"] {

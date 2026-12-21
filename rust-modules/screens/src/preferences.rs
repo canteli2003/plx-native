@@ -612,7 +612,7 @@ fn row_sentence<'a>(kind: Kind, id: Option<&RowId>, page: &'a str, status: bool,
     let Some(RowId::Field(field)) = id else { return Cow::Borrowed(page) };
     if status { return Cow::Borrowed(page); }
     if overrides_plex_subtitles(*field, automatic_forced_subtitles) {
-        return Cow::Borrowed(msg::settings_audio_automatic_forced_copy());
+        return Cow::Borrowed(msg::settings_audio_local_override_focus());
     }
     if field.is_account() { return Cow::Borrowed(page); }
     if *whose == Whose::Nobody {
@@ -711,8 +711,6 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
 /// label.
 fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>, local: &crate::registry::ScreenInputs) -> String {
     match field {
-        field if overrides_plex_subtitles(field, local.preference::<AutomaticForcedSubtitlesPref>()) =>
-            plx_os::i18n::msg::settings_playback_overridden_value().into(),
         PickerKind::DirectPlay => direct_play_readout(direct_play).into(),
         // Force Direct Play plays the original file whatever this says (the row's sentence tells it).
         PickerKind::Quality if direct_play == DirectPlayMode::Forced => plx_os::i18n::msg::settings_playback_overridden_value().into(),
@@ -761,7 +759,11 @@ fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage>
         let mut section = FormSection::new(header).visible(fields.iter().any(|f| shown(*f, inputs)) || (inputs.kind == Kind::Playback && index == 1));
         for &field in fields.iter().filter(|f| shown(**f, inputs)) {
             let value = field_readout_with_marker(field, inputs.quality, inputs.direct_play, inputs.prefs, inputs.marker_prefs, inputs.local);
-            let mut row = Row::new(field.title()).value(&value).chevron(true).dim(inputs.busy);
+            let local_override = overrides_plex_subtitles(field, inputs.local.preference::<AutomaticForcedSubtitlesPref>());
+            let mut row = Row::new(field.title()).value(&value).chevron(true).dim(inputs.busy || local_override);
+            if local_override && field == PickerKind::SubtitleMode {
+                row = row.detail(msg::settings_audio_local_override_detail());
+            }
             // A status the table states itself: it has to stay visible beside the row.
             if field == PickerKind::AudioLanguage && inputs.prefs.is_some_and(|p| p.auto_select_audio == Some(false)) {
                 row = row.detail(msg::settings_audio_selection_off());

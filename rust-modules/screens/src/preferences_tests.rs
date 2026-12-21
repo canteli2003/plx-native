@@ -645,7 +645,7 @@ fn the_local_forced_mode_marks_only_the_plex_subtitle_rows_overridden() {
         let row = RowId::Field(field);
         assert_eq!(row_sentence(Kind::AudioSubtitles, Some(&row), "account", false,
             DirectPlayMode::Auto, &seated, true),
-            if overridden { msg::settings_audio_automatic_forced_copy() } else { "account" });
+            if overridden { msg::settings_audio_local_override_focus() } else { "account" });
     }
 }
 
