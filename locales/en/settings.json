@@ -1028,8 +1028,8 @@
     "description": "Settings explanation under the Automatic forced subtitles picker title."
   },
   "settings.audio.local_override_detail": {
-    "value": "Not used on this TV while Forced subtitles by audio is on.",
-    "description": "Detail under Subtitle mode when the local forced-subtitles-by-audio setting is on."
+    "value": "Not used here",
+    "description": "Short, single-line status under Subtitle mode when the local forced-subtitles-by-audio setting is on. The focused row explains why."
   },
   "settings.audio.local_override_focus": {
     "value": "These values still sync with Plex for other apps. On this TV, Forced subtitles by audio takes priority over Plex’s automatic settings.",

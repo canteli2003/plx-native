@@ -219,7 +219,7 @@
   "settings.audio.prefer_regular.short": "Prefero jo të detyruarat",
   "settings.audio.prefer_forced": "Prefero titrat e detyruara",
   "settings.audio.prefer_forced.short": "Prefero të detyruarat",
-  "settings.audio.local_override_detail": "Nuk përdoret në këtë televizor kur janë aktivë titrat e detyruar sipas gjuhës së audios.",
+  "settings.audio.local_override_detail": "Nuk përdoret në këtë TV",
   "settings.audio.local_override_focus": "Këto vlera vazhdojnë të sinkronizohen me Plex për aplikacionet e tjera. Në këtë televizor, titrat e detyruar sipas gjuhës së audios kanë përparësi ndaj cilësimeve automatike të Plex.",
   "settings.audio.only_forced": "Vetëm titrat e detyruara",
   "settings.audio.only_forced.short": "Vetëm të detyruarat",

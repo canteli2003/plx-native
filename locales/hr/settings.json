@@ -222,7 +222,7 @@
   "settings.audio.prefer_regular.short": "Preferiraj obične",
   "settings.audio.prefer_forced": "Preferiraj prisilne titlove",
   "settings.audio.prefer_forced.short": "Preferiraj prisilne",
-  "settings.audio.local_override_detail": "Ne koristi se na ovom televizoru dok su uključeni prisilni titlovi prema jeziku zvuka.",
+  "settings.audio.local_override_detail": "Ne koristi se ovdje",
   "settings.audio.local_override_focus": "Te se vrijednosti i dalje sinkroniziraju s Plexom za druge aplikacije. Na ovom televizoru prisilni titlovi prema jeziku zvuka imaju prednost pred automatskim postavkama Plexa.",
   "settings.audio.only_forced": "Samo prisilni titlovi",
   "settings.audio.only_forced.short": "Samo prisilni",
