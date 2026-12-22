@@ -708,8 +708,9 @@ fn automatic_forced_subtitles_defer_to_memory_and_handle_a_declined_match() {
         server_selected(text_sub(3, "spa", "")),
     ]);
     let settings = SubtitleLangPrefs { automatic_forced: true, ..always_english() };
+    let remembered = track_memo("eng");
     let pick = |audio, memory| pick_subtitle(&item, &NO_SHOW_RULES(), settings, audio, None, Some(memory));
-    assert_eq!(pick("eng", &track_memo("eng")), SubDecision {
+    assert_eq!(pick("eng", &remembered), SubDecision {
         pick: Some((1, 0)), source: SubPickSource::Memory, miss: None,
     });
     assert_eq!(pick("eng", &SubtitleMemo::Off), SubDecision {
