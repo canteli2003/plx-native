@@ -234,21 +234,28 @@ use through_build_stream::*;
 
 #[test]
 #[cfg(feature = "devtriggers")]
-fn automatic_forced_subtitles_start_movies_and_episodes_in_forced_only_mode() {
-    for kind in ["movie", "episode"] {
+fn automatic_forced_subtitles_use_the_playing_audio_and_defer_to_remembered_subtitles() {
+    for (kind, subtitle_memo, expected) in [
+        ("movie", None, (55003, SubMode::ForcedOnly)),
+        // Remembering Japanese audio alone does not displace automatic forced subtitles.
+        ("episode", None, (55004, SubMode::ForcedOnly)),
+        // An actual subtitle choice for the show outranks the local default.
+        ("episode", Some(english_track()), (55001, SubMode::Track)),
+    ] {
         let mut case = Case::episode(vec![
             srt(55001, 3, "eng", false, true),
             srt(55003, 4, "eng", true, false),
             srt(55004, 5, "jpn", true, false),
-        ], memory(Some(japanese_eac3()), Some(english_track())));
+        ], memory(Some(japanese_eac3()), subtitle_memo));
         case.kind = kind;
         if kind == "movie" { case.show_rk = ""; }
         case.automatic_forced_subtitles = true;
-        let expected_sid = if kind == "movie" { 55003 } else { 55004 };
         let (plan, requests) = resolve(case);
         assert!(is_direct_play(&plan), "{kind}: {}", plan.url);
-        assert_eq!((plan.sub_sid, plan.sub_mode), (expected_sid, SubMode::ForcedOnly));
-        assert!(plan.track_ctx.unwrap().rematch.is_some());
+        assert_eq!((plan.sub_sid, plan.sub_mode), expected, "{kind}");
+        if expected.1 == SubMode::ForcedOnly {
+            assert!(plan.track_ctx.unwrap().rematch.is_some());
+        }
         assert_eq!(puts(&requests), 0);
     }
 }
